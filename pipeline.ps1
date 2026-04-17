@@ -72,6 +72,16 @@ function Ensure-ToolsScript {
     return $scriptPath
 }
 
+function Get-ConvertScriptPath {
+    $scriptPath = Join-Path $PSScriptRoot "tools\convert_epub.py"
+
+    if (-not (Test-Path $scriptPath)) {
+        throw "Script Python de conversao nao encontrado: $scriptPath"
+    }
+
+    return $scriptPath
+}
+
 function Ensure-Directory {
     param([string]$Path)
 
@@ -238,6 +248,7 @@ function Invoke-EpubSearch {
 
     return $json | ConvertFrom-Json
 }
+
 function Save-BookMetadata {
     param(
         [string]$MetadataPath,
@@ -299,6 +310,36 @@ function Import-SelectedBook {
     }
 }
 
+function Invoke-EpubConversion {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ConvertScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputEpubPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputTxtPath
+    )
+
+    Write-Host ""
+    Write-Info "Iniciando conversao do EPUB para TXT..."
+    Write-Info "Entrada: $InputEpubPath"
+    Write-Info "Saida: $OutputTxtPath"
+
+    & python $ConvertScriptPath --input $InputEpubPath --output $OutputTxtPath
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Falha na conversao do EPUB para TXT."
+    }
+
+    if (-not (Test-Path $OutputTxtPath)) {
+        throw "Arquivo TXT nao foi gerado: $OutputTxtPath"
+    }
+
+    Write-Ok "Conversao concluida: $OutputTxtPath"
+}
+
 function Main {
     Write-Host ""
     Write-Host "=== Book Pipeline ===" -ForegroundColor White
@@ -307,6 +348,7 @@ function Main {
     $epubLibrary = Ensure-EpubLibrary
     $env:EPUB_LIBRARY = $epubLibrary
     $listScript = Ensure-ToolsScript
+    $convertScript = Get-ConvertScriptPath
 
     Write-Host ""
     Write-Info "Biblioteca EPUB atual: $epubLibrary"
@@ -321,10 +363,14 @@ function Main {
 
     $importResult = Import-SelectedBook -BookInfo $selectedBook
 
+    $outputTxtPath = Join-Path (Join-Path $importResult.root "converted") "book.txt"
+    Invoke-EpubConversion -ConvertScriptPath $convertScript -InputEpubPath $importResult.epub -OutputTxtPath $outputTxtPath
+
     Write-Host ""
     Write-Ok "Etapa atual concluida."
     Write-Info "Slug: $($importResult.slug)"
     Write-Info "Arquivo EPUB local: $($importResult.epub)"
+    Write-Info "Arquivo TXT convertido: $outputTxtPath"
 }
 
 Main
