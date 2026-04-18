@@ -8,14 +8,22 @@ PROFILES = {
     "core": {
         "include": {"chapter", "body"},
         "exclude": {"cover", "navigation", "toc", "titlepage", "bibliography", "index"},
+        "description": "Só núcleo principal.",
     },
     "study": {
         "include": {"chapter", "body", "introduction", "preface"},
         "exclude": {"cover", "navigation", "toc", "titlepage", "bibliography", "index"},
+        "description": "Equilíbrio para estudo.",
     },
     "full": {
         "include": {"chapter", "body", "introduction", "preface", "appendix", "postface", "notes"},
         "exclude": {"cover", "navigation", "toc", "titlepage", "bibliography", "index"},
+        "description": "Completo útil para estudo.",
+    },
+    "all": {
+        "include": set(),
+        "exclude": set(),
+        "description": "Inclui absolutamente tudo.",
     },
 }
 
@@ -90,6 +98,9 @@ def decide_selection(section_type: str, profile: str) -> tuple[bool, str]:
     include = rules["include"]
     exclude = rules["exclude"]
 
+    if profile == "all":
+        return True, "include_all"
+
     if section_type in exclude:
         return False, "default_exclude"
 
@@ -149,6 +160,25 @@ def materialize_corpus(manifest: list[dict], input_dir: Path, corpus_dir: Path) 
     return copied
 
 
+def summarize_manifest(manifest: list[dict]) -> dict:
+    total = len(manifest)
+    selected = sum(1 for item in manifest if item["selected"])
+
+    by_type = {}
+    for item in manifest:
+        st = item["section_type"]
+        by_type.setdefault(st, {"total": 0, "selected": 0})
+        by_type[st]["total"] += 1
+        if item["selected"]:
+            by_type[st]["selected"] += 1
+
+    return {
+        "total_sections": total,
+        "selected_sections": selected,
+        "by_type": by_type,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Seleciona sections úteis para formar o corpus principal."
@@ -160,7 +190,7 @@ def main() -> None:
         "--profile",
         default="study",
         choices=sorted(PROFILES.keys()),
-        help="Perfil de seleção: core, study ou full",
+        help="Perfil de seleção: core, study, full ou all",
     )
     args = parser.parse_args()
 
@@ -168,6 +198,7 @@ def main() -> None:
     selection_dir = Path(args.selection_dir).resolve()
     corpus_dir = Path(args.corpus_dir).resolve()
     manifest_path = selection_dir / "corpus_selection.json"
+    summary_path = selection_dir / "corpus_selection_summary.json"
 
     try:
         ensure_input_dir(input_dir)
@@ -179,12 +210,21 @@ def main() -> None:
             raise FileNotFoundError(f"Nenhum arquivo .txt encontrado em: {input_dir}")
 
         out(f"[INFO] Lendo {len(files)} section(s) com perfil '{args.profile}'...")
+        out(f"[INFO] Perfil: {PROFILES[args.profile]['description']}")
 
         manifest = build_manifest(input_dir, args.profile)
         write_manifest(manifest, manifest_path)
+
+        summary = summarize_manifest(manifest)
+        summary_path.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
         copied = materialize_corpus(manifest, input_dir, corpus_dir)
 
         out(f"[OK] Manifesto salvo em: {manifest_path}")
+        out(f"[OK] Resumo salvo em: {summary_path}")
         out(f"[OK] {copied} section(s) selecionada(s) para o corpus em: {corpus_dir}")
 
     except Exception as exc:

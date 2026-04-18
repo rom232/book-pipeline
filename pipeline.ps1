@@ -323,6 +323,16 @@ function Get-CleanSectionsScriptPath {
     return $scriptPath
 }
 
+function Get-SelectSectionsScriptPath {
+    $scriptPath = Join-Path $PSScriptRoot "tools\select_sections.py"
+
+    if (-not (Test-Path $scriptPath)) {
+        throw "Script Python de selecao de corpus nao encontrado: $scriptPath"
+    }
+
+    return $scriptPath
+}
+
 function Ensure-Directory {
     param([string]$Path)
 
@@ -377,6 +387,8 @@ function Initialize-BookStructure {
         (Join-Path $BookRoot "analysis"),
         (Join-Path $BookRoot "sections"),
         (Join-Path $BookRoot "sections_clean"),
+        (Join-Path $BookRoot "selection"),
+        (Join-Path $BookRoot "corpus"),
         (Join-Path $BookRoot "converted"),
         (Join-Path $BookRoot "clean"),
         (Join-Path $BookRoot "chapters"),
@@ -665,6 +677,50 @@ function Invoke-SectionCleaning {
     }
 }
 
+function Invoke-CorpusSelection {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SelectScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputSectionsCleanDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputSelectionDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputCorpusDir,
+
+        [string]$Profile = "study"
+    )
+
+    $null = Invoke-PythonStep -ScriptPath $SelectScriptPath -Arguments @(
+        "--input-dir",
+        $InputSectionsCleanDir,
+        "--selection-dir",
+        $OutputSelectionDir,
+        "--corpus-dir",
+        $OutputCorpusDir,
+        "--profile",
+        $Profile
+    ) -ErrorMessage "Falha na selecao do corpus."
+
+    $selectionManifest = Join-Path $OutputSelectionDir "corpus_selection.json"
+    $selectionSummary = Join-Path $OutputSelectionDir "corpus_selection_summary.json"
+
+    if (-not (Test-Path $selectionManifest)) {
+        throw "Manifesto de selecao nao foi gerado: $selectionManifest"
+    }
+
+    if (-not (Test-Path $selectionSummary)) {
+        throw "Resumo de selecao nao foi gerado: $selectionSummary"
+    }
+
+    if (-not (Test-Path $OutputCorpusDir)) {
+        throw "Pasta de corpus nao foi gerada: $OutputCorpusDir"
+    }
+}
+
 function Invoke-EpubConversion {
     param(
         [Parameter(Mandatory = $true)]
@@ -729,6 +785,7 @@ function Main {
         $analyzeScript = Get-AnalyzeEpubScriptPath
         $extractSectionsScript = Get-ExtractSectionsScriptPath
         $cleanSectionsScript = Get-CleanSectionsScriptPath
+        $selectSectionsScript = Get-SelectSectionsScriptPath
 
         Write-Info "Biblioteca EPUB: $epubLibrary"
 
@@ -739,7 +796,7 @@ function Main {
             return
         }
 
-        $totalSteps = 6
+        $totalSteps = 7
 
         Set-PipelineProgressStep -CurrentStep 1 -TotalSteps $totalSteps -Status "Importando livro selecionado"
         $importResult = Import-SelectedBook -BookInfo $selectedBook
@@ -756,12 +813,17 @@ function Main {
         Set-PipelineProgressStep -CurrentStep 4 -TotalSteps $totalSteps -Status "Limpando sections"
         Invoke-SectionCleaning -CleanSectionsScriptPath $cleanSectionsScript -InputSectionsDir $sectionsDir -OutputSectionsCleanDir $sectionsCleanDir
 
+        $selectionDir = Join-Path $importResult.root "selection"
+        $corpusDir = Join-Path $importResult.root "corpus"
+        Set-PipelineProgressStep -CurrentStep 5 -TotalSteps $totalSteps -Status "Selecionando corpus"
+        Invoke-CorpusSelection -SelectScriptPath $selectSectionsScript -InputSectionsCleanDir $sectionsCleanDir -OutputSelectionDir $selectionDir -OutputCorpusDir $corpusDir -Profile "study"
+
         $outputTxtPath = Join-Path (Join-Path $importResult.root "converted") "book.txt"
-        Set-PipelineProgressStep -CurrentStep 5 -TotalSteps $totalSteps -Status "Convertendo EPUB para TXT"
+        Set-PipelineProgressStep -CurrentStep 6 -TotalSteps $totalSteps -Status "Convertendo EPUB para TXT"
         Invoke-EpubConversion -ConvertScriptPath $convertScript -InputEpubPath $importResult.epub -OutputTxtPath $outputTxtPath
 
         $outputCleanPath = Join-Path (Join-Path $importResult.root "clean") "book_clean.txt"
-        Set-PipelineProgressStep -CurrentStep 6 -TotalSteps $totalSteps -Status "Limpando TXT convertido"
+        Set-PipelineProgressStep -CurrentStep 7 -TotalSteps $totalSteps -Status "Limpando TXT convertido"
         Invoke-TextCleaning -CleanScriptPath $cleanScript -InputTxtPath $outputTxtPath -OutputCleanPath $outputCleanPath
 
         Complete-PipelineProgress
@@ -771,6 +833,7 @@ function Main {
         Write-Host ""
         Write-Host "Slug: $($importResult.slug)" -ForegroundColor DarkGray
         Write-Host "Projeto: $($importResult.root)" -ForegroundColor DarkGray
+        Write-Host "Corpus: $corpusDir" -ForegroundColor DarkGray
         Write-Host "TXT limpo: $outputCleanPath" -ForegroundColor DarkGray
     }
     catch {
