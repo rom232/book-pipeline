@@ -39,11 +39,6 @@ def run_conversion(converter: str, input_path: Path, output_path: Path) -> None:
         str(output_path),
     ]
 
-    out("[INFO] Iniciando conversão...")
-    out(f"[INFO] Entrada: {input_path}")
-    out(f"[INFO] Saída: {output_path}")
-    out("")
-
     result = subprocess.run(
         command,
         text=True,
@@ -52,18 +47,14 @@ def run_conversion(converter: str, input_path: Path, output_path: Path) -> None:
         errors="replace",
     )
 
-    if result.stdout:
-        out(result.stdout.strip())
-
     if result.returncode != 0:
+        if result.stdout:
+            out(result.stdout.strip())
         if result.stderr:
             out(result.stderr.strip())
         raise RuntimeError(
             f"Falha na conversão do EPUB. Código de saída: {result.returncode}"
         )
-
-    out("")
-    out("[OK] Conversão concluída com sucesso.")
 
 
 def main() -> None:
@@ -78,7 +69,7 @@ def main() -> None:
     parser.add_argument(
         "--output",
         required=True,
-        help="Caminho do arquivo de saída (ex.: book.html ou book.txt).",
+        help="Caminho do arquivo de saída (ex.: book.txt ou book.htmlz).",
     )
 
     args = parser.parse_args()

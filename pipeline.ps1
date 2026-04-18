@@ -82,6 +82,46 @@ function Get-ConvertScriptPath {
     return $scriptPath
 }
 
+function Get-CleanTextScriptPath {
+    $scriptPath = Join-Path $PSScriptRoot "tools\clean_text.py"
+
+    if (-not (Test-Path $scriptPath)) {
+        throw "Script Python de limpeza nao encontrado: $scriptPath"
+    }
+
+    return $scriptPath
+}
+
+function Get-AnalyzeEpubScriptPath {
+    $scriptPath = Join-Path $PSScriptRoot "tools\analyze_epub.py"
+
+    if (-not (Test-Path $scriptPath)) {
+        throw "Script Python de analise EPUB nao encontrado: $scriptPath"
+    }
+
+    return $scriptPath
+}
+
+function Get-ExtractSectionsScriptPath {
+    $scriptPath = Join-Path $PSScriptRoot "tools\extract_sections.py"
+
+    if (-not (Test-Path $scriptPath)) {
+        throw "Script Python de extracao de sections nao encontrado: $scriptPath"
+    }
+
+    return $scriptPath
+}
+
+function Get-CleanSectionsScriptPath {
+    $scriptPath = Join-Path $PSScriptRoot "tools\clean_sections.py"
+
+    if (-not (Test-Path $scriptPath)) {
+        throw "Script Python de limpeza de sections nao encontrado: $scriptPath"
+    }
+
+    return $scriptPath
+}
+
 function Ensure-Directory {
     param([string]$Path)
 
@@ -137,6 +177,9 @@ function Initialize-BookStructure {
     $folders = @(
         $BookRoot,
         (Join-Path $BookRoot "source"),
+        (Join-Path $BookRoot "analysis"),
+        (Join-Path $BookRoot "sections"),
+        (Join-Path $BookRoot "sections_clean"),
         (Join-Path $BookRoot "converted"),
         (Join-Path $BookRoot "clean"),
         (Join-Path $BookRoot "chapters"),
@@ -310,6 +353,100 @@ function Import-SelectedBook {
     }
 }
 
+function Invoke-EpubAnalysis {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$AnalyzeScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputEpubPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputAnalysisPath
+    )
+
+    Write-Host ""
+    Write-Info "Iniciando analise estrutural do EPUB..."
+    Write-Info "Entrada: $InputEpubPath"
+    Write-Info "Saida: $OutputAnalysisPath"
+
+    & python $AnalyzeScriptPath --input $InputEpubPath --output $OutputAnalysisPath
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Falha na analise estrutural do EPUB."
+    }
+
+    if (-not (Test-Path $OutputAnalysisPath)) {
+        throw "Arquivo de analise nao foi gerado: $OutputAnalysisPath"
+    }
+
+    Write-Ok "Analise estrutural concluida: $OutputAnalysisPath"
+}
+
+function Invoke-SectionExtraction {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExtractScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputEpubPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputAnalysisPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputSectionsDir
+    )
+
+    Write-Host ""
+    Write-Info "Extraindo sections do EPUB..."
+    Write-Info "EPUB: $InputEpubPath"
+    Write-Info "Analise: $InputAnalysisPath"
+    Write-Info "Saida: $OutputSectionsDir"
+
+    & python $ExtractScriptPath --epub $InputEpubPath --analysis $InputAnalysisPath --output-dir $OutputSectionsDir
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Falha na extracao de sections."
+    }
+
+    if (-not (Test-Path $OutputSectionsDir)) {
+        throw "Pasta de sections nao foi gerada: $OutputSectionsDir"
+    }
+
+    Write-Ok "Extracao de sections concluida: $OutputSectionsDir"
+}
+
+function Invoke-SectionCleaning {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CleanSectionsScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputSectionsDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputSectionsCleanDir
+    )
+
+    Write-Host ""
+    Write-Info "Limpando sections..."
+    Write-Info "Entrada: $InputSectionsDir"
+    Write-Info "Saida: $OutputSectionsCleanDir"
+
+    & python $CleanSectionsScriptPath --input-dir $InputSectionsDir --output-dir $OutputSectionsCleanDir
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Falha na limpeza das sections."
+    }
+
+    if (-not (Test-Path $OutputSectionsCleanDir)) {
+        throw "Pasta de sections limpas nao foi gerada: $OutputSectionsCleanDir"
+    }
+
+    Write-Ok "Limpeza de sections concluida: $OutputSectionsCleanDir"
+}
+
 function Invoke-EpubConversion {
     param(
         [Parameter(Mandatory = $true)]
@@ -340,6 +477,56 @@ function Invoke-EpubConversion {
     Write-Ok "Conversao concluida: $OutputTxtPath"
 }
 
+function Invoke-TextCleaning {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CleanScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputTxtPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputCleanPath
+    )
+
+    Write-Host ""
+    Write-Info "Iniciando limpeza do TXT..."
+    Write-Info "Entrada: $InputTxtPath"
+    Write-Info "Saida: $OutputCleanPath"
+
+    & python $CleanScriptPath --input $InputTxtPath --output $OutputCleanPath
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Falha na limpeza do TXT."
+    }
+
+    if (-not (Test-Path $OutputCleanPath)) {
+        throw "Arquivo limpo nao foi gerado: $OutputCleanPath"
+    }
+
+    Write-Ok "Limpeza concluida: $OutputCleanPath"
+}
+
+function Update-PipelineProgress {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$CurrentStep,
+
+        [Parameter(Mandatory = $true)]
+        [int]$TotalSteps,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Status
+    )
+
+    $percent = [int](($CurrentStep / $TotalSteps) * 100)
+
+    Write-Progress `
+        -Activity "Book Pipeline" `
+        -Status $Status `
+        -PercentComplete $percent
+}
+
 function Main {
     Write-Host ""
     Write-Host "=== Book Pipeline ===" -ForegroundColor White
@@ -349,6 +536,10 @@ function Main {
     $env:EPUB_LIBRARY = $epubLibrary
     $listScript = Ensure-ToolsScript
     $convertScript = Get-ConvertScriptPath
+    $cleanScript = Get-CleanTextScriptPath
+    $analyzeScript = Get-AnalyzeEpubScriptPath
+    $extractSectionsScript = Get-ExtractSectionsScriptPath
+    $cleanSectionsScript = Get-CleanSectionsScriptPath
 
     Write-Host ""
     Write-Info "Biblioteca EPUB atual: $epubLibrary"
@@ -361,16 +552,42 @@ function Main {
         return
     }
 
+    $totalSteps = 6
+
+    Update-PipelineProgress -CurrentStep 1 -TotalSteps $totalSteps -Status "Importando livro selecionado"
     $importResult = Import-SelectedBook -BookInfo $selectedBook
 
+    $analysisPath = Join-Path (Join-Path $importResult.root "analysis") "epub_structure.json"
+    Update-PipelineProgress -CurrentStep 2 -TotalSteps $totalSteps -Status "Analisando estrutura do EPUB"
+    Invoke-EpubAnalysis -AnalyzeScriptPath $analyzeScript -InputEpubPath $importResult.epub -OutputAnalysisPath $analysisPath
+
+    $sectionsDir = Join-Path $importResult.root "sections"
+    Update-PipelineProgress -CurrentStep 3 -TotalSteps $totalSteps -Status "Extraindo sections"
+    Invoke-SectionExtraction -ExtractScriptPath $extractSectionsScript -InputEpubPath $importResult.epub -InputAnalysisPath $analysisPath -OutputSectionsDir $sectionsDir
+
+    $sectionsCleanDir = Join-Path $importResult.root "sections_clean"
+    Update-PipelineProgress -CurrentStep 4 -TotalSteps $totalSteps -Status "Limpando sections"
+    Invoke-SectionCleaning -CleanSectionsScriptPath $cleanSectionsScript -InputSectionsDir $sectionsDir -OutputSectionsCleanDir $sectionsCleanDir
+
     $outputTxtPath = Join-Path (Join-Path $importResult.root "converted") "book.txt"
+    Update-PipelineProgress -CurrentStep 5 -TotalSteps $totalSteps -Status "Convertendo EPUB para TXT"
     Invoke-EpubConversion -ConvertScriptPath $convertScript -InputEpubPath $importResult.epub -OutputTxtPath $outputTxtPath
+
+    $outputCleanPath = Join-Path (Join-Path $importResult.root "clean") "book_clean.txt"
+    Update-PipelineProgress -CurrentStep 6 -TotalSteps $totalSteps -Status "Limpando TXT convertido"
+    Invoke-TextCleaning -CleanScriptPath $cleanScript -InputTxtPath $outputTxtPath -OutputCleanPath $outputCleanPath
+
+    Write-Progress -Activity "Book Pipeline" -Completed
 
     Write-Host ""
     Write-Ok "Etapa atual concluida."
     Write-Info "Slug: $($importResult.slug)"
     Write-Info "Arquivo EPUB local: $($importResult.epub)"
+    Write-Info "Analise EPUB: $analysisPath"
+    Write-Info "Sections: $sectionsDir"
+    Write-Info "Sections limpas: $sectionsCleanDir"
     Write-Info "Arquivo TXT convertido: $outputTxtPath"
+    Write-Info "Arquivo TXT limpo: $outputCleanPath"
 }
 
 Main
