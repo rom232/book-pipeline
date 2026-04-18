@@ -1,18 +1,219 @@
 $ErrorActionPreference = "Stop"
 
+$script:PipelineProgressState = @{
+    TotalSteps = 0
+    CurrentStep = 0
+    Status = ""
+    LastSignature = ""
+    LineVisible = $false
+    LastRenderLength = 0
+}
+
+function Get-PipelineProgressStatus {
+    if ($script:PipelineProgressState.TotalSteps -le 0) {
+        return ""
+    }
+
+    $stepLabel = "$($script:PipelineProgressState.CurrentStep)/$($script:PipelineProgressState.TotalSteps)"
+    if ([string]::IsNullOrWhiteSpace($script:PipelineProgressState.Status)) {
+        return "Etapa $stepLabel"
+    }
+
+    return "Etapa $stepLabel | $($script:PipelineProgressState.Status)"
+}
+
+function Get-PipelineErrorLogPath {
+    param(
+        [string]$BookRoot,
+        [string]$Slug
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($BookRoot) -and (Test-Path $BookRoot)) {
+        $logsDir = Join-Path $BookRoot "logs"
+    }
+    else {
+        $booksRoot = Join-Path $PSScriptRoot "books"
+        Ensure-Directory $booksRoot
+        $logsDir = Join-Path $booksRoot "_errors"
+    }
+
+    Ensure-Directory $logsDir
+
+    $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    if (-not [string]::IsNullOrWhiteSpace($Slug)) {
+        $safeSlug = Convert-ToSlug -Text $Slug
+        return Join-Path $logsDir "pipeline-error-$timestamp-$safeSlug.log"
+    }
+
+    return Join-Path $logsDir "pipeline-error-$timestamp.log"
+}
+
+function Save-PipelineErrorLog {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Management.Automation.ErrorRecord]$ErrorRecord,
+
+        [string]$BookRoot,
+        [string]$Slug
+    )
+
+    $logPath = Get-PipelineErrorLogPath -BookRoot $BookRoot -Slug $Slug
+    $status = Get-PipelineProgressStatus
+    $exceptionMessage = if ($null -ne $ErrorRecord.Exception) { $ErrorRecord.Exception.Message } else { $ErrorRecord.ToString() }
+    $scriptStack = if ([string]::IsNullOrWhiteSpace($ErrorRecord.ScriptStackTrace)) { "(sem stack)" } else { $ErrorRecord.ScriptStackTrace }
+
+    $content = @(
+        "timestamp: $((Get-Date).ToString('s'))"
+        "status: $status"
+        "slug: $Slug"
+        "book_root: $BookRoot"
+        ""
+        "message:"
+        $exceptionMessage
+        ""
+        "details:"
+        $ErrorRecord.ToString()
+        ""
+        "script_stack:"
+        $scriptStack
+    ) -join [Environment]::NewLine
+
+    Set-Content -Path $logPath -Value $content -Encoding UTF8
+
+    $logDir = Split-Path -Path $logPath -Parent
+    if (-not [string]::IsNullOrWhiteSpace($logDir)) {
+        $latestInDir = Join-Path $logDir "latest-error.log"
+        Set-Content -Path $latestInDir -Value $content -Encoding UTF8
+    }
+
+    $booksRoot = Join-Path $PSScriptRoot "books"
+    Ensure-Directory $booksRoot
+    $globalErrorsDir = Join-Path $booksRoot "_errors"
+    Ensure-Directory $globalErrorsDir
+    $globalLatest = Join-Path $globalErrorsDir "latest-error.log"
+    Set-Content -Path $globalLatest -Value $content -Encoding UTF8
+
+    return $logPath
+}
+
+function Clear-PipelineProgress {
+    if ($script:PipelineProgressState.LineVisible) {
+        Write-Host ""
+        $script:PipelineProgressState.LineVisible = $false
+        $script:PipelineProgressState.LastRenderLength = 0
+    }
+
+    $script:PipelineProgressState.LastSignature = ""
+}
+
+function Format-PipelineProgressLine {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$Percent,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Status
+    )
+
+    $barWidth = 24
+    $filled = [int][Math]::Round(($Percent / 100) * $barWidth)
+    if ($filled -lt 0) { $filled = 0 }
+    if ($filled -gt $barWidth) { $filled = $barWidth }
+
+    $empty = $barWidth - $filled
+    $bar = ("#" * $filled) + ("-" * $empty)
+
+    return "[{0,3}%] [{1}] {2}" -f $Percent, $bar, $Status
+}
+
+function Break-PipelineProgressLine {
+    if ($script:PipelineProgressState.LineVisible) {
+        Write-Host ""
+        $script:PipelineProgressState.LineVisible = $false
+        $script:PipelineProgressState.LastRenderLength = 0
+    }
+}
+
+function Show-PipelineProgress {
+    if ($script:PipelineProgressState.TotalSteps -le 0) {
+        return
+    }
+
+    $percent = [int](($script:PipelineProgressState.CurrentStep / $script:PipelineProgressState.TotalSteps) * 100)
+    if ($percent -lt 0) { $percent = 0 }
+    if ($percent -gt 100) { $percent = 100 }
+
+    $status = Get-PipelineProgressStatus
+    $signature = "$percent|$status"
+
+    if ($signature -eq $script:PipelineProgressState.LastSignature) {
+        return
+    }
+
+    $line = Format-PipelineProgressLine -Percent $percent -Status $status
+    $previousLength = $script:PipelineProgressState.LastRenderLength
+    $padding = ""
+    if ($previousLength -gt $line.Length) {
+        $padding = " " * ($previousLength - $line.Length)
+    }
+
+    Write-Host -NoNewline ("`r$line$padding") -ForegroundColor DarkCyan
+
+    $script:PipelineProgressState.LastSignature = $signature
+    $script:PipelineProgressState.LineVisible = $true
+    $script:PipelineProgressState.LastRenderLength = [Math]::Max($previousLength, $line.Length)
+}
+
 function Write-Info {
     param([string]$Message)
+    Break-PipelineProgressLine
     Write-Host "[INFO] $Message" -ForegroundColor Cyan
 }
 
 function Write-Ok {
     param([string]$Message)
+    Break-PipelineProgressLine
     Write-Host "[OK]   $Message" -ForegroundColor Green
 }
 
 function Write-Warn {
     param([string]$Message)
+    Break-PipelineProgressLine
     Write-Host "[WARN] $Message" -ForegroundColor Yellow
+}
+
+function Write-SectionBreak {
+    Break-PipelineProgressLine
+    Write-Host ""
+}
+
+function Set-PipelineProgressStep {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$CurrentStep,
+
+        [Parameter(Mandatory = $true)]
+        [int]$TotalSteps,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Status
+    )
+
+    $script:PipelineProgressState.TotalSteps = $TotalSteps
+    $script:PipelineProgressState.CurrentStep = $CurrentStep
+    $script:PipelineProgressState.Status = $Status
+
+    Show-PipelineProgress
+}
+
+function Complete-PipelineProgress {
+    $script:PipelineProgressState.CurrentStep = $script:PipelineProgressState.TotalSteps
+    Show-PipelineProgress
+    Break-PipelineProgressLine
+    $script:PipelineProgressState.TotalSteps = 0
+    $script:PipelineProgressState.CurrentStep = 0
+    $script:PipelineProgressState.Status = ""
+    Clear-PipelineProgress
 }
 
 function Ensure-EpubLibrary {
@@ -127,10 +328,6 @@ function Ensure-Directory {
 
     if (-not (Test-Path $Path)) {
         New-Item -ItemType Directory -Path $Path | Out-Null
-        Write-Ok "Pasta criada: $Path"
-    }
-    else {
-        Write-Info "Pasta ja existe: $Path"
     }
 }
 
@@ -203,19 +400,12 @@ function Invoke-EpubSearch {
     )
 
     Write-Info "Abrindo busca interativa de EPUBs..."
-    Write-Info "Script Python: $ScriptPath"
-    Write-Info "Biblioteca: $LibraryPath"
-    Write-Host ""
-    Write-Host ""
-    Write-Info "Path temporario: $env:TEMP"
     
     $tempSelectionFile = Join-Path $env:TEMP "book_pipeline_selected_epub.json"
-    Write-Host "Livro Selecionado: $tempSelectionFile"
 
     if (Test-Path $tempSelectionFile) {
         Remove-Item $tempSelectionFile -Force
     }
-    Write-Info "Passou aqui!"
 
     $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
     if ($null -eq $pythonCommand) {
@@ -226,9 +416,6 @@ function Invoke-EpubSearch {
     if ([string]::IsNullOrWhiteSpace($libraryFromUserEnv)) {
         $libraryFromUserEnv = $LibraryPath
     }
-
-    Write-Info "Busca em andamento. Esta etapa e interativa (digite o termo e selecione um livro)."
-    Write-Info "Executando via: python -u"
 
     $useExternalSelector = $env:BOOK_PIPELINE_EXTERNAL -eq "1"
     $pythonExitCode = 0
@@ -270,8 +457,6 @@ function Invoke-EpubSearch {
         $pythonExitCode = $inlineProcess.ExitCode
     }
 
-    Write-Info "Python retornou ao PowerShell."
-
     if ($pythonExitCode -ne 0) {
         throw "Falha ao executar a busca interativa."
     }
@@ -292,6 +477,65 @@ function Invoke-EpubSearch {
     return $json | ConvertFrom-Json
 }
 
+function Invoke-PythonStep {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ErrorMessage
+    )
+
+    $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
+    if ($null -eq $pythonCommand) {
+        throw "Python nao encontrado no PATH."
+    }
+
+    $stdoutPath = Join-Path $env:TEMP ("book-pipeline-" + [guid]::NewGuid().ToString() + ".out.log")
+    $stderrPath = Join-Path $env:TEMP ("book-pipeline-" + [guid]::NewGuid().ToString() + ".err.log")
+
+    try {
+        $process = Start-Process -FilePath $pythonCommand.Source -ArgumentList (@($ScriptPath) + $Arguments) `
+            -RedirectStandardOutput $stdoutPath `
+            -RedirectStandardError $stderrPath `
+            -NoNewWindow `
+            -Wait `
+            -PassThru
+
+        $stdout = if (Test-Path $stdoutPath) { Get-Content -Path $stdoutPath -Raw -Encoding UTF8 } else { "" }
+        $stderr = if (Test-Path $stderrPath) { Get-Content -Path $stderrPath -Raw -Encoding UTF8 } else { "" }
+
+        if ($process.ExitCode -ne 0) {
+            $details = @($stdout, $stderr) `
+                | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } `
+                | ForEach-Object { $_.Trim() }
+
+            if ($details.Count -gt 0) {
+                throw "$ErrorMessage`n$($details -join [Environment]::NewLine)"
+            }
+
+            throw $ErrorMessage
+        }
+
+        return [pscustomobject]@{
+            StdOut = $stdout
+            StdErr = $stderr
+        }
+    }
+    finally {
+        if (Test-Path $stdoutPath) {
+            Remove-Item $stdoutPath -Force -ErrorAction SilentlyContinue
+        }
+
+        if (Test-Path $stderrPath) {
+            Remove-Item $stderrPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Save-BookMetadata {
     param(
         [string]$MetadataPath,
@@ -309,7 +553,6 @@ function Save-BookMetadata {
     }
 
     $payload | ConvertTo-Json -Depth 5 | Set-Content -Path $MetadataPath -Encoding UTF8
-    Write-Ok "Metadados salvos em: $MetadataPath"
 }
 
 function Import-SelectedBook {
@@ -328,8 +571,6 @@ function Import-SelectedBook {
     $slug = New-UniqueBookSlug -BaseSlug $baseSlug -BooksRoot $booksRoot
     $bookRoot = Join-Path $booksRoot $slug
 
-    Write-Info "Slug do projeto: $slug"
-
     Initialize-BookStructure -BookRoot $bookRoot
 
     $sourceDir = Join-Path $bookRoot "source"
@@ -337,13 +578,7 @@ function Import-SelectedBook {
     $metadataPath = Join-Path $bookRoot "book.json"
 
     Copy-Item -Path $BookInfo.path -Destination $targetEpub -Force
-    Write-Ok "EPUB copiado para: $targetEpub"
-
     Save-BookMetadata -MetadataPath $metadataPath -BookInfo $BookInfo -Slug $slug
-
-    Write-Host ""
-    Write-Ok "Livro importado com sucesso."
-    Write-Info "Pasta do projeto: $bookRoot"
 
     return [pscustomobject]@{
         slug = $slug
@@ -365,22 +600,16 @@ function Invoke-EpubAnalysis {
         [string]$OutputAnalysisPath
     )
 
-    Write-Host ""
-    Write-Info "Iniciando analise estrutural do EPUB..."
-    Write-Info "Entrada: $InputEpubPath"
-    Write-Info "Saida: $OutputAnalysisPath"
-
-    & python $AnalyzeScriptPath --input $InputEpubPath --output $OutputAnalysisPath
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Falha na analise estrutural do EPUB."
-    }
+    $null = Invoke-PythonStep -ScriptPath $AnalyzeScriptPath -Arguments @(
+        "--input",
+        $InputEpubPath,
+        "--output",
+        $OutputAnalysisPath
+    ) -ErrorMessage "Falha na analise estrutural do EPUB."
 
     if (-not (Test-Path $OutputAnalysisPath)) {
         throw "Arquivo de analise nao foi gerado: $OutputAnalysisPath"
     }
-
-    Write-Ok "Analise estrutural concluida: $OutputAnalysisPath"
 }
 
 function Invoke-SectionExtraction {
@@ -398,23 +627,18 @@ function Invoke-SectionExtraction {
         [string]$OutputSectionsDir
     )
 
-    Write-Host ""
-    Write-Info "Extraindo sections do EPUB..."
-    Write-Info "EPUB: $InputEpubPath"
-    Write-Info "Analise: $InputAnalysisPath"
-    Write-Info "Saida: $OutputSectionsDir"
-
-    & python $ExtractScriptPath --epub $InputEpubPath --analysis $InputAnalysisPath --output-dir $OutputSectionsDir
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Falha na extracao de sections."
-    }
+    $null = Invoke-PythonStep -ScriptPath $ExtractScriptPath -Arguments @(
+        "--epub",
+        $InputEpubPath,
+        "--analysis",
+        $InputAnalysisPath,
+        "--output-dir",
+        $OutputSectionsDir
+    ) -ErrorMessage "Falha na extracao de sections."
 
     if (-not (Test-Path $OutputSectionsDir)) {
         throw "Pasta de sections nao foi gerada: $OutputSectionsDir"
     }
-
-    Write-Ok "Extracao de sections concluida: $OutputSectionsDir"
 }
 
 function Invoke-SectionCleaning {
@@ -429,22 +653,16 @@ function Invoke-SectionCleaning {
         [string]$OutputSectionsCleanDir
     )
 
-    Write-Host ""
-    Write-Info "Limpando sections..."
-    Write-Info "Entrada: $InputSectionsDir"
-    Write-Info "Saida: $OutputSectionsCleanDir"
-
-    & python $CleanSectionsScriptPath --input-dir $InputSectionsDir --output-dir $OutputSectionsCleanDir
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Falha na limpeza das sections."
-    }
+    $null = Invoke-PythonStep -ScriptPath $CleanSectionsScriptPath -Arguments @(
+        "--input-dir",
+        $InputSectionsDir,
+        "--output-dir",
+        $OutputSectionsCleanDir
+    ) -ErrorMessage "Falha na limpeza das sections."
 
     if (-not (Test-Path $OutputSectionsCleanDir)) {
         throw "Pasta de sections limpas nao foi gerada: $OutputSectionsCleanDir"
     }
-
-    Write-Ok "Limpeza de sections concluida: $OutputSectionsCleanDir"
 }
 
 function Invoke-EpubConversion {
@@ -459,22 +677,16 @@ function Invoke-EpubConversion {
         [string]$OutputTxtPath
     )
 
-    Write-Host ""
-    Write-Info "Iniciando conversao do EPUB para TXT..."
-    Write-Info "Entrada: $InputEpubPath"
-    Write-Info "Saida: $OutputTxtPath"
-
-    & python $ConvertScriptPath --input $InputEpubPath --output $OutputTxtPath
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Falha na conversao do EPUB para TXT."
-    }
+    $null = Invoke-PythonStep -ScriptPath $ConvertScriptPath -Arguments @(
+        "--input",
+        $InputEpubPath,
+        "--output",
+        $OutputTxtPath
+    ) -ErrorMessage "Falha na conversao do EPUB para TXT."
 
     if (-not (Test-Path $OutputTxtPath)) {
         throw "Arquivo TXT nao foi gerado: $OutputTxtPath"
     }
-
-    Write-Ok "Conversao concluida: $OutputTxtPath"
 }
 
 function Invoke-TextCleaning {
@@ -489,105 +701,92 @@ function Invoke-TextCleaning {
         [string]$OutputCleanPath
     )
 
-    Write-Host ""
-    Write-Info "Iniciando limpeza do TXT..."
-    Write-Info "Entrada: $InputTxtPath"
-    Write-Info "Saida: $OutputCleanPath"
-
-    & python $CleanScriptPath --input $InputTxtPath --output $OutputCleanPath
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Falha na limpeza do TXT."
-    }
+    $null = Invoke-PythonStep -ScriptPath $CleanScriptPath -Arguments @(
+        "--input",
+        $InputTxtPath,
+        "--output",
+        $OutputCleanPath
+    ) -ErrorMessage "Falha na limpeza do TXT."
 
     if (-not (Test-Path $OutputCleanPath)) {
         throw "Arquivo limpo nao foi gerado: $OutputCleanPath"
     }
-
-    Write-Ok "Limpeza concluida: $OutputCleanPath"
-}
-
-function Update-PipelineProgress {
-    param(
-        [Parameter(Mandatory = $true)]
-        [int]$CurrentStep,
-
-        [Parameter(Mandatory = $true)]
-        [int]$TotalSteps,
-
-        [Parameter(Mandatory = $true)]
-        [string]$Status
-    )
-
-    $percent = [int](($CurrentStep / $TotalSteps) * 100)
-
-    Write-Progress `
-        -Activity "Book Pipeline" `
-        -Status $Status `
-        -PercentComplete $percent
 }
 
 function Main {
-    Write-Host ""
+    Clear-PipelineProgress
     Write-Host "=== Book Pipeline ===" -ForegroundColor White
     Write-Host ""
 
-    $epubLibrary = Ensure-EpubLibrary
-    $env:EPUB_LIBRARY = $epubLibrary
-    $listScript = Ensure-ToolsScript
-    $convertScript = Get-ConvertScriptPath
-    $cleanScript = Get-CleanTextScriptPath
-    $analyzeScript = Get-AnalyzeEpubScriptPath
-    $extractSectionsScript = Get-ExtractSectionsScriptPath
-    $cleanSectionsScript = Get-CleanSectionsScriptPath
+    $importResult = $null
 
-    Write-Host ""
-    Write-Info "Biblioteca EPUB atual: $epubLibrary"
-    Write-Host ""
+    try {
+        $epubLibrary = Ensure-EpubLibrary
+        $env:EPUB_LIBRARY = $epubLibrary
+        $listScript = Ensure-ToolsScript
+        $convertScript = Get-ConvertScriptPath
+        $cleanScript = Get-CleanTextScriptPath
+        $analyzeScript = Get-AnalyzeEpubScriptPath
+        $extractSectionsScript = Get-ExtractSectionsScriptPath
+        $cleanSectionsScript = Get-CleanSectionsScriptPath
 
-    $selectedBook = Invoke-EpubSearch -LibraryPath $epubLibrary -ScriptPath $listScript
+        Write-Info "Biblioteca EPUB: $epubLibrary"
 
-    if ($null -eq $selectedBook -or [string]::IsNullOrWhiteSpace([string]$selectedBook.path)) {
-        Write-Warn "Fluxo encerrado sem importacao."
-        return
+        $selectedBook = Invoke-EpubSearch -LibraryPath $epubLibrary -ScriptPath $listScript
+
+        if ($null -eq $selectedBook -or [string]::IsNullOrWhiteSpace([string]$selectedBook.path)) {
+            Write-Warn "Fluxo encerrado sem importacao."
+            return
+        }
+
+        $totalSteps = 6
+
+        Set-PipelineProgressStep -CurrentStep 1 -TotalSteps $totalSteps -Status "Importando livro selecionado"
+        $importResult = Import-SelectedBook -BookInfo $selectedBook
+
+        $analysisPath = Join-Path (Join-Path $importResult.root "analysis") "epub_structure.json"
+        Set-PipelineProgressStep -CurrentStep 2 -TotalSteps $totalSteps -Status "Analisando estrutura do EPUB"
+        Invoke-EpubAnalysis -AnalyzeScriptPath $analyzeScript -InputEpubPath $importResult.epub -OutputAnalysisPath $analysisPath
+
+        $sectionsDir = Join-Path $importResult.root "sections"
+        Set-PipelineProgressStep -CurrentStep 3 -TotalSteps $totalSteps -Status "Extraindo sections"
+        Invoke-SectionExtraction -ExtractScriptPath $extractSectionsScript -InputEpubPath $importResult.epub -InputAnalysisPath $analysisPath -OutputSectionsDir $sectionsDir
+
+        $sectionsCleanDir = Join-Path $importResult.root "sections_clean"
+        Set-PipelineProgressStep -CurrentStep 4 -TotalSteps $totalSteps -Status "Limpando sections"
+        Invoke-SectionCleaning -CleanSectionsScriptPath $cleanSectionsScript -InputSectionsDir $sectionsDir -OutputSectionsCleanDir $sectionsCleanDir
+
+        $outputTxtPath = Join-Path (Join-Path $importResult.root "converted") "book.txt"
+        Set-PipelineProgressStep -CurrentStep 5 -TotalSteps $totalSteps -Status "Convertendo EPUB para TXT"
+        Invoke-EpubConversion -ConvertScriptPath $convertScript -InputEpubPath $importResult.epub -OutputTxtPath $outputTxtPath
+
+        $outputCleanPath = Join-Path (Join-Path $importResult.root "clean") "book_clean.txt"
+        Set-PipelineProgressStep -CurrentStep 6 -TotalSteps $totalSteps -Status "Limpando TXT convertido"
+        Invoke-TextCleaning -CleanScriptPath $cleanScript -InputTxtPath $outputTxtPath -OutputCleanPath $outputCleanPath
+
+        Complete-PipelineProgress
+
+        Write-Host ""
+        Write-Ok "Pipeline concluido."
+        Write-Host ""
+        Write-Host "Slug: $($importResult.slug)" -ForegroundColor DarkGray
+        Write-Host "Projeto: $($importResult.root)" -ForegroundColor DarkGray
+        Write-Host "TXT limpo: $outputCleanPath" -ForegroundColor DarkGray
     }
+    catch {
+        Break-PipelineProgressLine
 
-    $totalSteps = 6
+        $bookRootForLog = $null
+        $slugForLog = $null
+        if ($null -ne $importResult) {
+            $bookRootForLog = $importResult.root
+            $slugForLog = $importResult.slug
+        }
 
-    Update-PipelineProgress -CurrentStep 1 -TotalSteps $totalSteps -Status "Importando livro selecionado"
-    $importResult = Import-SelectedBook -BookInfo $selectedBook
-
-    $analysisPath = Join-Path (Join-Path $importResult.root "analysis") "epub_structure.json"
-    Update-PipelineProgress -CurrentStep 2 -TotalSteps $totalSteps -Status "Analisando estrutura do EPUB"
-    Invoke-EpubAnalysis -AnalyzeScriptPath $analyzeScript -InputEpubPath $importResult.epub -OutputAnalysisPath $analysisPath
-
-    $sectionsDir = Join-Path $importResult.root "sections"
-    Update-PipelineProgress -CurrentStep 3 -TotalSteps $totalSteps -Status "Extraindo sections"
-    Invoke-SectionExtraction -ExtractScriptPath $extractSectionsScript -InputEpubPath $importResult.epub -InputAnalysisPath $analysisPath -OutputSectionsDir $sectionsDir
-
-    $sectionsCleanDir = Join-Path $importResult.root "sections_clean"
-    Update-PipelineProgress -CurrentStep 4 -TotalSteps $totalSteps -Status "Limpando sections"
-    Invoke-SectionCleaning -CleanSectionsScriptPath $cleanSectionsScript -InputSectionsDir $sectionsDir -OutputSectionsCleanDir $sectionsCleanDir
-
-    $outputTxtPath = Join-Path (Join-Path $importResult.root "converted") "book.txt"
-    Update-PipelineProgress -CurrentStep 5 -TotalSteps $totalSteps -Status "Convertendo EPUB para TXT"
-    Invoke-EpubConversion -ConvertScriptPath $convertScript -InputEpubPath $importResult.epub -OutputTxtPath $outputTxtPath
-
-    $outputCleanPath = Join-Path (Join-Path $importResult.root "clean") "book_clean.txt"
-    Update-PipelineProgress -CurrentStep 6 -TotalSteps $totalSteps -Status "Limpando TXT convertido"
-    Invoke-TextCleaning -CleanScriptPath $cleanScript -InputTxtPath $outputTxtPath -OutputCleanPath $outputCleanPath
-
-    Write-Progress -Activity "Book Pipeline" -Completed
-
-    Write-Host ""
-    Write-Ok "Etapa atual concluida."
-    Write-Info "Slug: $($importResult.slug)"
-    Write-Info "Arquivo EPUB local: $($importResult.epub)"
-    Write-Info "Analise EPUB: $analysisPath"
-    Write-Info "Sections: $sectionsDir"
-    Write-Info "Sections limpas: $sectionsCleanDir"
-    Write-Info "Arquivo TXT convertido: $outputTxtPath"
-    Write-Info "Arquivo TXT limpo: $outputCleanPath"
+        $logPath = Save-PipelineErrorLog -ErrorRecord $_ -BookRoot $bookRootForLog -Slug $slugForLog
+        Write-Warn "Falha no pipeline. Log salvo em: $logPath"
+        throw
+    }
 }
 
 Main

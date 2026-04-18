@@ -1,6 +1,8 @@
 import argparse
 import json
 import math
+import os
+import sys
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -94,7 +96,9 @@ def build_index(root: Path) -> list[dict]:
     if total == 0:
         return items
 
-    if HAS_RICH:
+    rich_enabled = HAS_RICH and sys.stdout.isatty() and os.environ.get("BOOK_PIPELINE_RICH_PROGRESS", "1") != "0"
+
+    if rich_enabled:
         with Progress(
             TextColumn("[cyan]Indexando EPUBs"),
             BarColumn(),
@@ -104,7 +108,7 @@ def build_index(root: Path) -> list[dict]:
             TimeRemainingColumn(),
             TextColumn(""),
             TextColumn("{task.fields[current_file]}"),
-            transient=True,
+            transient=False,
         ) as progress:
             task_id = progress.add_task(
                 "index",
@@ -132,7 +136,7 @@ def build_index(root: Path) -> list[dict]:
 
         out(f"[OK] {len(items)} EPUB(s) indexado(s).")
     else:
-        out("[WARN] rich nao encontrado. Usando progresso textual simples.")
+        out("[INFO] Usando progresso textual simples.")
         for idx, epub_file in enumerate(epub_files, start=1):
             title, author = extract_metadata(epub_file)
             items.append(
