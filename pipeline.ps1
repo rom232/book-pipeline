@@ -333,6 +333,16 @@ function Get-SelectSectionsScriptPath {
     return $scriptPath
 }
 
+function Get-ChunkCorpusScriptPath {
+    $scriptPath = Join-Path $PSScriptRoot "tools\chunk_corpus.py"
+
+    if (-not (Test-Path $scriptPath)) {
+        throw "Script Python de chunking do corpus nao encontrado: $scriptPath"
+    }
+
+    return $scriptPath
+}
+
 function Ensure-Directory {
     param([string]$Path)
 
@@ -721,6 +731,49 @@ function Invoke-CorpusSelection {
     }
 }
 
+function Invoke-CorpusChunking {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ChunkScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$InputCorpusDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputChunksDir,
+
+        [int]$MaxChars = 4000,
+
+        [int]$OverlapChars = 400
+    )
+
+    $null = Invoke-PythonStep -ScriptPath $ChunkScriptPath -Arguments @(
+        "--input-dir",
+        $InputCorpusDir,
+        "--output-dir",
+        $OutputChunksDir,
+        "--max-chars",
+        $MaxChars.ToString(),
+        "--overlap-chars",
+        $OverlapChars.ToString()
+    ) -ErrorMessage "Falha na geracao de chunks do corpus."
+
+    $chunksManifest = Join-Path $OutputChunksDir "chunks_manifest.json"
+    $chunksSummary = Join-Path $OutputChunksDir "chunks_summary.json"
+
+    if (-not (Test-Path $chunksManifest)) {
+        throw "Manifesto de chunks nao foi gerado: $chunksManifest"
+    }
+
+    if (-not (Test-Path $chunksSummary)) {
+        throw "Resumo de chunks nao foi gerado: $chunksSummary"
+    }
+
+    if (-not (Test-Path $OutputChunksDir)) {
+        throw "Pasta de chunks nao foi gerada: $OutputChunksDir"
+    }
+}
+
 function Invoke-EpubConversion {
     param(
         [Parameter(Mandatory = $true)]
@@ -786,6 +839,7 @@ function Main {
         $extractSectionsScript = Get-ExtractSectionsScriptPath
         $cleanSectionsScript = Get-CleanSectionsScriptPath
         $selectSectionsScript = Get-SelectSectionsScriptPath
+        $chunkCorpusScript = Get-ChunkCorpusScriptPath
 
         Write-Info "Biblioteca EPUB: $epubLibrary"
 
@@ -796,7 +850,7 @@ function Main {
             return
         }
 
-        $totalSteps = 7
+        $totalSteps = 8
 
         Set-PipelineProgressStep -CurrentStep 1 -TotalSteps $totalSteps -Status "Importando livro selecionado"
         $importResult = Import-SelectedBook -BookInfo $selectedBook
@@ -818,12 +872,16 @@ function Main {
         Set-PipelineProgressStep -CurrentStep 5 -TotalSteps $totalSteps -Status "Selecionando corpus"
         Invoke-CorpusSelection -SelectScriptPath $selectSectionsScript -InputSectionsCleanDir $sectionsCleanDir -OutputSelectionDir $selectionDir -OutputCorpusDir $corpusDir -Profile "study"
 
+        $chunksDir = Join-Path $importResult.root "chunks"
+        Set-PipelineProgressStep -CurrentStep 6 -TotalSteps $totalSteps -Status "Gerando chunks do corpus"
+        Invoke-CorpusChunking -ChunkScriptPath $chunkCorpusScript -InputCorpusDir $corpusDir -OutputChunksDir $chunksDir -MaxChars 4000 -OverlapChars 400
+
         $outputTxtPath = Join-Path (Join-Path $importResult.root "converted") "book.txt"
-        Set-PipelineProgressStep -CurrentStep 6 -TotalSteps $totalSteps -Status "Convertendo EPUB para TXT"
+        Set-PipelineProgressStep -CurrentStep 7 -TotalSteps $totalSteps -Status "Convertendo EPUB para TXT"
         Invoke-EpubConversion -ConvertScriptPath $convertScript -InputEpubPath $importResult.epub -OutputTxtPath $outputTxtPath
 
         $outputCleanPath = Join-Path (Join-Path $importResult.root "clean") "book_clean.txt"
-        Set-PipelineProgressStep -CurrentStep 7 -TotalSteps $totalSteps -Status "Limpando TXT convertido"
+        Set-PipelineProgressStep -CurrentStep 8 -TotalSteps $totalSteps -Status "Limpando TXT convertido"
         Invoke-TextCleaning -CleanScriptPath $cleanScript -InputTxtPath $outputTxtPath -OutputCleanPath $outputCleanPath
 
         Complete-PipelineProgress
@@ -834,6 +892,7 @@ function Main {
         Write-Host "Slug: $($importResult.slug)" -ForegroundColor DarkGray
         Write-Host "Projeto: $($importResult.root)" -ForegroundColor DarkGray
         Write-Host "Corpus: $corpusDir" -ForegroundColor DarkGray
+        Write-Host "Chunks: $chunksDir" -ForegroundColor DarkGray
         Write-Host "TXT limpo: $outputCleanPath" -ForegroundColor DarkGray
     }
     catch {
